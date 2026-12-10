@@ -1,0 +1,834 @@
+--[[
+    Area 51 Hub - Versao Oficial Completa (PC)
+    Abas: Combat | Farm | ESP | Player | Misc
+    Tecla toggle: RightShift | "-" minimiza | "X" limpa e remove
+]]
+
+if getgenv and getgenv().Area51OfficialHub then
+    pcall(getgenv().Area51OfficialHub)
+end
+
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local UIS               = game:GetService("UserInputService")
+local Lighting          = game:GetService("Lighting")
+local TweenService      = game:GetService("TweenService")
+local CoreGui           = game:GetService("CoreGui")
+local VirtualUser       = game:GetService("VirtualUser")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local LP  = Players.LocalPlayer
+local Cam = workspace.CurrentCamera
+
+---------------------------------------------------------------- estado
+local S = {
+    -- Combat
+    killaura = false, auraRange = 26, auraPlayers = false,
+    aimbot = false, aimFov = 175, aimSmooth = 32, aimNPCs = true, aimPlayers = false,
+    hitbox = false, hitboxSize = 8,
+    -- Farm
+    autofarm = false, farmDist = 5, farmHeight = 1,
+    autocollect = false, collectRange = 28,
+    -- ESP
+    esp = false, espNPC = true, espLoot = true, espNames = true, espDist = true,
+    -- Player
+    speed = false, speedVal = 36,
+    jump = false, jumpVal = 75,
+    noclip = false,
+    infjump = false,
+    fly = false, flySpeed = 55,
+    -- Misc
+    fullbright = false,
+    antiafk = true,
+}
+
+local conns, cleanups = {}, {}
+local function connect(sig, fn)
+    local c = sig:Connect(fn)
+    table.insert(conns, c)
+    return c
+end
+
+---------------------------------------------------------------- helpers & filtros R51
+local function getChar() return LP.Character end
+local function getHum()
+    local c = getChar()
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+local function getHRP()
+    local c = getChar()
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+local function alive(h) return h and h.Health > 0 end
+local function isPlayerModel(m) return Players:GetPlayerFromCharacter(m) ~= nil end
+
+local function rootOf(model)
+    if not model then return nil end
+    return model:FindFirstChild("HumanoidRootPart")
+        or model:FindFirstChild("Head")
+        or model:FindFirstChild("Torso")
+        or model:FindFirstChild("UpperTorso")
+        or model:FindFirstChild("Body")
+        or model:FindFirstChild("Base")
+        or model.PrimaryPart
+        or model:FindFirstChildWhichIsA("BasePart", true)
+end
+
+-- Filtra alvos reais de combate e exclui Townsfolk, Survivor, Corpse e rigs de camera
+local function isValidCombatTarget(model, hum)
+    if not (model and hum and alive(hum)) then return false end
+    if model == getChar() or isPlayerModel(model) then return false end
+
+    local nameLow = string.lower(model.Name)
+    local parentName = model.Parent and model.Parent.Name or ""
+
+    if parentName == "Townsfolk" or parentName == "R51Items" or parentName == "FPBlockyArms"
+        or parentName == "R51FPLegs" or parentName == "StormLinkerTest" or parentName == "ClassicS15V2" then
+        return false
+    end
+
+    if string.find(nameLow, "corpse", 1, true)
+        or string.find(nameLow, "survivor", 1, true)
+        or string.find(nameLow, "blockyarms", 1, true)
+        or nameLow == "legs" or nameLow == "rig"
+        or string.find(nameLow, "classics15", 1, true) then
+        return false
+    end
+
+    return rootOf(model) ~= nil
+end
+
+-- Evita prompts de veiculo, assento ou conversa acidental
+local function isSafeCollectPrompt(prompt)
+    if not (prompt and prompt.Enabled) then return false end
+    local act = string.lower(prompt.ActionText or "")
+    local obj = string.lower(prompt.ObjectText or "")
+    local pName = string.lower(prompt.Parent and prompt.Parent.Name or "")
+
+    if act == "drive" or act == "sit" or act == "get in" or act == "get out" or act == "talk" or act == "stop" then
+        return false
+    end
+    if string.find(pName, "seat", 1, true) or string.find(pName, "board", 1, true) or string.find(pName, "exit", 1, true) then
+        return false
+    end
+    return (act ~= "" or obj ~= "")
+end
+
+local enemies, prompts, lootModels = {}, {}, {}
+
+local function refreshCache()
+    local eList, pList, lList = {}, {}, {}
+    local seen = {}
+
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("Humanoid") then
+            local m = d.Parent
+            if m and m:IsA("Model") and not seen[m] and isValidCombatTarget(m, d) then
+                seen[m] = true
+                table.insert(eList, { model = m, hum = d })
+            end
+        elseif d:IsA("ProximityPrompt") and isSafeCollectPrompt(d) then
+            table.insert(pList, d)
+        end
+    end
+
+    local mapFolder = workspace:FindFirstChild("Map")
+    local lootFolder = mapFolder and mapFolder:FindFirstChild("R51Loot")
+    if lootFolder then
+        for _, item in ipairs(lootFolder:GetChildren()) do
+            if rootOf(item) then
+                table.insert(lList, item)
+            end
+        end
+    end
+
+    enemies, prompts, lootModels = eList, pList, lList
+end
+
+task.spawn(function()
+    while true do
+        refreshCache()
+        task.wait(1.5)
+    end
+end)
+table.insert(cleanups, function() enemies, prompts, lootModels = {}, {}, {} end)
+
+local function getTargets(includePlayers, includeEnemies)
+    local out = {}
+    if includeEnemies then
+        for _, entry in ipairs(enemies) do
+            if entry.model.Parent and alive(entry.hum) then
+                table.insert(out, { model = entry.model, hum = entry.hum, root = rootOf(entry.model) })
+            end
+        end
+    end
+    if includePlayers then
+        for _, pl in ipairs(Players:GetPlayers()) do
+            if pl ~= LP and pl.Character then
+                local h = pl.Character:FindFirstChildOfClass("Humanoid")
+                local r = rootOf(pl.Character)
+                if alive(h) and r then
+                    table.insert(out, { model = pl.Character, hum = h, root = r })
+                end
+            end
+        end
+    end
+    return out
+end
+
+local function getNearestTarget(includePlayers, includeEnemies, maxDist)
+    local hrp = getHRP()
+    if not hrp then return end
+    local best, bestDist = nil, maxDist or math.huge
+    for _, t in ipairs(getTargets(includePlayers, includeEnemies)) do
+        if t.root then
+            local d = (t.root.Position - hrp.Position).Magnitude
+            if d < bestDist then
+                best, bestDist = t, d
+            end
+        end
+    end
+    return best, bestDist
+end
+
+local function triggerWeapon()
+    local char, hum = getChar(), getHum()
+    if not (char and hum) then return end
+    local tool = char:FindFirstChildOfClass("Tool")
+    if not tool then
+        for _, item in ipairs(LP.Backpack:GetChildren()) do
+            if item:IsA("Tool") and item.Name ~= "Backpack" and item.Name ~= "Flag" then
+                hum:EquipTool(item)
+                tool = item
+                break
+            end
+        end
+    end
+    if tool then
+        pcall(function() tool:Activate() end)
+    end
+end
+
+local function findR51Remote(name)
+    local r51 = ReplicatedStorage:FindFirstChild("Road51")
+    local remFolder = r51 and r51:FindFirstChild("Remotes")
+    if remFolder then
+        local found = remFolder:FindFirstChild(name, true)
+        if found then return found end
+    end
+    return ReplicatedStorage:FindFirstChild(name, true)
+end
+
+local function fireR51Remote(name)
+    local rem = findR51Remote(name)
+    if not rem then return false, "Remote nao encontrado: " .. name end
+    if rem:IsA("RemoteEvent") or rem:IsA("UnreliableRemoteEvent") then
+        local ok, err = pcall(function() rem:FireServer() end)
+        return ok, ok and ("Disparado: " .. name) or tostring(err)
+    elseif rem:IsA("RemoteFunction") then
+        local ok, res = pcall(function() return rem:InvokeServer() end)
+        return ok, ok and ("Invocado: " .. name .. " -> " .. tostring(res)) or tostring(res)
+    end
+    return false, "Tipo incompativel"
+end
+
+---------------------------------------------------------------- combat & farm
+local lastAura, lastFarm, lastCollect = 0, 0, 0
+
+connect(RunService.Heartbeat, function()
+    local hrp, hum = getHRP(), getHum()
+    if not (hrp and hum and alive(hum)) then return end
+    local now = os.clock()
+
+    if S.killaura and (now - lastAura > 0.14) then
+        local target = getNearestTarget(S.auraPlayers, true, S.auraRange)
+        if target and target.root then
+            Cam.CFrame = CFrame.lookAt(Cam.CFrame.Position, target.root.Position)
+            triggerWeapon()
+            lastAura = now
+        end
+    end
+
+    if S.autofarm then
+        local target = getNearestTarget(false, true, math.huge)
+        if target and target.root then
+            local goalPos = target.root.Position - (target.root.CFrame.LookVector * S.farmDist) + Vector3.new(0, S.farmHeight, 0)
+            hrp.CFrame = CFrame.lookAt(goalPos, target.root.Position)
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            Cam.CFrame = CFrame.lookAt(Cam.CFrame.Position, target.root.Position)
+            if now - lastFarm > 0.14 then
+                triggerWeapon()
+                lastFarm = now
+            end
+        end
+    end
+
+    if S.autocollect and fireproximityprompt and (now - lastCollect > 0.25) then
+        for _, pr in ipairs(prompts) do
+            if pr.Parent and pr.Enabled then
+                local part = pr.Parent:IsA("BasePart") and pr.Parent or pr.Parent:FindFirstChildWhichIsA("BasePart", true)
+                if part and (part.Position - hrp.Position).Magnitude <= S.collectRange then
+                    pcall(fireproximityprompt, pr)
+                    lastCollect = now
+                    break
+                end
+            end
+        end
+    end
+end)
+
+-- Hitbox expander
+local origSizes = setmetatable({}, { __mode = "k" })
+connect(RunService.Heartbeat, function()
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl ~= LP and pl.Character then
+            local r = pl.Character:FindFirstChild("HumanoidRootPart")
+            if r then
+                if S.hitbox then
+                    origSizes[r] = origSizes[r] or r.Size
+                    r.Size = Vector3.new(S.hitboxSize, S.hitboxSize, S.hitboxSize)
+                    r.Transparency = 0.75
+                    r.CanCollide = false
+                elseif origSizes[r] then
+                    r.Size = origSizes[r]
+                    r.Transparency = 1
+                    origSizes[r] = nil
+                end
+            end
+        end
+    end
+end)
+
+-- Aimbot (segure Botao Direito do Mouse)
+local fovCircle
+if Drawing then
+    pcall(function()
+        fovCircle = Drawing.new("Circle")
+        fovCircle.Thickness = 1
+        fovCircle.NumSides = 64
+        fovCircle.Color = Color3.fromRGB(115, 170, 255)
+        fovCircle.Filled = false
+        fovCircle.Visible = false
+    end)
+    table.insert(cleanups, function() if fovCircle then pcall(function() fovCircle:Remove() end) end end)
+end
+
+connect(RunService.RenderStepped, function()
+    Cam = workspace.CurrentCamera
+    local vs = Cam.ViewportSize
+    local center = Vector2.new(vs.X / 2, vs.Y / 2)
+    if fovCircle then
+        fovCircle.Visible = S.aimbot
+        fovCircle.Position = center
+        fovCircle.Radius = S.aimFov
+    end
+    if not (S.aimbot and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)) then return end
+
+    local bestPos, bestDist = nil, S.aimFov
+    for _, t in ipairs(getTargets(S.aimPlayers, S.aimNPCs)) do
+        local aimPart = (t.model and (t.model:FindFirstChild("Head") or rootOf(t.model))) or nil
+        if aimPart and alive(t.hum) then
+            local sp, onScreen = Cam:WorldToViewportPoint(aimPart.Position)
+            if onScreen then
+                local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                if d < bestDist then
+                    bestPos, bestDist = aimPart.Position, d
+                end
+            end
+        end
+    end
+    if bestPos then
+        local goal = CFrame.new(Cam.CFrame.Position, bestPos)
+        Cam.CFrame = Cam.CFrame:Lerp(goal, math.clamp(S.aimSmooth / 100, 0.03, 0.85))
+    end
+end)
+
+---------------------------------------------------------------- ESP
+local espFolder = Instance.new("Folder")
+espFolder.Name = "A51_Official_ESP"
+espFolder.Parent = (gethui and gethui()) or CoreGui
+table.insert(cleanups, function() espFolder:Destroy() end)
+
+local espObjs = {}
+local function clearESP(targetKey)
+    local o = espObjs[targetKey]
+    if o then
+        pcall(function() o.hl:Destroy() end)
+        pcall(function() o.gui:Destroy() end)
+        espObjs[targetKey] = nil
+    end
+end
+
+local function makeESP(targetKey, color)
+    if espObjs[targetKey] then return end
+    local root = rootOf(targetKey)
+    if not root then return end
+
+    local hl = Instance.new("Highlight")
+    hl.Adornee = targetKey
+    hl.FillColor = color
+    hl.OutlineTransparency = 1
+    hl.FillTransparency = 0.55
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Parent = espFolder
+
+    local gui = Instance.new("BillboardGui")
+    gui.Adornee = root
+    gui.Size = UDim2.fromOffset(170, 26)
+    gui.StudsOffset = Vector3.new(0, 2.8, 0)
+    gui.AlwaysOnTop = true
+    gui.Parent = espFolder
+
+    local label = Instance.new("TextLabel")
+    label.BackgroundTransparency = 1
+    label.Size = UDim2.fromScale(1, 1)
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 12
+    label.TextColor3 = color
+    label.TextStrokeTransparency = 0.4
+    label.Parent = gui
+
+    espObjs[targetKey] = { hl = hl, gui = gui, label = label }
+end
+
+task.spawn(function()
+    while true do
+        if S.esp then
+            local wanted = {}
+            for _, t in ipairs(getTargets(true, S.espNPC)) do
+                local isPlr = isPlayerModel(t.model)
+                local col = isPlr and Color3.fromRGB(95, 180, 255) or Color3.fromRGB(255, 85, 85)
+                wanted[t.model] = { col, t.model.Name }
+            end
+            if S.espLoot then
+                for _, item in ipairs(lootModels) do
+                    if item.Parent then
+                        wanted[item] = { Color3.fromRGB(90, 240, 140), item.Name }
+                    end
+                end
+            end
+            for m, info in pairs(wanted) do
+                makeESP(m, info[1])
+                if espObjs[m] then espObjs[m].labelText = info[2] end
+            end
+            for m in pairs(espObjs) do
+                if not wanted[m] or not m.Parent then clearESP(m) end
+            end
+        else
+            for m in pairs(espObjs) do clearESP(m) end
+        end
+        task.wait(0.4)
+    end
+end)
+
+connect(RunService.RenderStepped, function()
+    local hrp = getHRP()
+    for m, o in pairs(espObjs) do
+        local r = m.Parent and rootOf(m)
+        if r and o.label then
+            local txt = ""
+            if S.espNames then txt = o.labelText or m.Name end
+            if S.espDist and hrp then
+                txt = txt .. string.format(" [%dm]", math.floor((r.Position - hrp.Position).Magnitude))
+            end
+            o.label.Text = txt
+        end
+    end
+end)
+
+---------------------------------------------------------------- Player
+connect(RunService.Stepped, function()
+    local hum, char = getHum(), getChar()
+    if not (hum and char) then return end
+    if S.speed then hum.WalkSpeed = S.speedVal end
+    if S.jump then
+        hum.UseJumpPower = true
+        hum.JumpPower = S.jumpVal
+    end
+    if S.noclip then
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = false end
+        end
+    end
+end)
+
+connect(UIS.JumpRequest, function()
+    if S.infjump then
+        local h = getHum()
+        if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+    end
+end)
+
+local flyBV, flyBG
+local function stopFly()
+    if flyBV then flyBV:Destroy() flyBV = nil end
+    if flyBG then flyBG:Destroy() flyBG = nil end
+    local h = getHum()
+    if h then h.PlatformStand = false end
+end
+table.insert(cleanups, stopFly)
+
+connect(RunService.RenderStepped, function()
+    local hrp, hum = getHRP(), getHum()
+    if not (S.fly and hrp and hum) then
+        if flyBV then stopFly() end
+        return
+    end
+    if not flyBV then
+        flyBV = Instance.new("BodyVelocity")
+        flyBV.MaxForce = Vector3.one * 1e6
+        flyBV.Parent = hrp
+        flyBG = Instance.new("BodyGyro")
+        flyBG.MaxTorque = Vector3.one * 1e6
+        flyBG.P = 1e4
+        flyBG.Parent = hrp
+    end
+    hum.PlatformStand = true
+    local dir = Vector3.zero
+    local cf = Cam.CFrame
+    if UIS:IsKeyDown(Enum.KeyCode.W) then dir += cf.LookVector end
+    if UIS:IsKeyDown(Enum.KeyCode.S) then dir -= cf.LookVector end
+    if UIS:IsKeyDown(Enum.KeyCode.D) then dir += cf.RightVector end
+    if UIS:IsKeyDown(Enum.KeyCode.A) then dir -= cf.RightVector end
+    if UIS:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.yAxis end
+    if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then dir -= Vector3.yAxis end
+    flyBV.Velocity = dir.Magnitude > 0 and dir.Unit * S.flySpeed or Vector3.zero
+    flyBG.CFrame = cf
+end)
+
+---------------------------------------------------------------- Misc
+local origLight = {
+    Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime,
+    FogEnd = Lighting.FogEnd, GlobalShadows = Lighting.GlobalShadows,
+    Ambient = Lighting.Ambient,
+}
+connect(RunService.Heartbeat, function()
+    if S.fullbright then
+        Lighting.Brightness = 2
+        Lighting.ClockTime = 14
+        Lighting.FogEnd = 1e6
+        Lighting.GlobalShadows = false
+        Lighting.Ambient = Color3.new(1, 1, 1)
+    end
+end)
+local function restoreLight()
+    for k, v in pairs(origLight) do Lighting[k] = v end
+end
+table.insert(cleanups, restoreLight)
+
+connect(LP.Idled, function()
+    if S.antiafk then
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.zero)
+    end
+end)
+
+---------------------------------------------------------------- UI
+local THEME = {
+    bg = Color3.fromRGB(22, 24, 30), panel = Color3.fromRGB(30, 33, 41),
+    item = Color3.fromRGB(40, 44, 55), accent = Color3.fromRGB(88, 140, 255),
+    text = Color3.fromRGB(235, 235, 240), dim = Color3.fromRGB(150, 155, 170),
+}
+
+local function new(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    if parent then o.Parent = parent end
+    return o
+end
+local function corner(o, r) new("UICorner", { CornerRadius = UDim.new(0, r or 6) }, o) end
+
+local gui = new("ScreenGui", {
+    Name = "Area51OfficialHub", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, (gethui and gethui()) or CoreGui)
+table.insert(cleanups, function() gui:Destroy() end)
+
+local main = new("Frame", {
+    Size = UDim2.fromOffset(470, 385), Position = UDim2.new(0.5, -235, 0.5, -192),
+    BackgroundColor3 = THEME.bg, BorderSizePixel = 0, Active = true,
+}, gui)
+corner(main, 10)
+
+local top = new("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = THEME.panel, BorderSizePixel = 0 }, main)
+corner(top, 10)
+new("TextLabel", {
+    BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -80, 1, 0),
+    Text = "AREA 51 HUB • VERSAO COMPLETA", Font = Enum.Font.GothamBold, TextSize = 13,
+    TextColor3 = THEME.text, TextXAlignment = Enum.TextXAlignment.Left,
+}, top)
+
+local function topBtn(txt, xOff, color)
+    local b = new("TextButton", {
+        Size = UDim2.fromOffset(24, 24), Position = UDim2.new(1, xOff, 0, 5),
+        BackgroundColor3 = color, Text = txt, Font = Enum.Font.GothamBold, TextSize = 14,
+        TextColor3 = THEME.text, AutoButtonColor = true,
+    }, top)
+    corner(b, 6)
+    return b
+end
+local minBtn   = topBtn("-", -58, THEME.item)
+local closeBtn = topBtn("X", -30, Color3.fromRGB(200, 70, 70))
+
+do
+    local dragging, startPos, startMouse
+    connect(top.InputBegan, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then
+            local d = i.Position - startMouse
+            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
+                                      startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+    connect(UIS.InputEnded, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+    end)
+end
+
+local body = new("Frame", {
+    Position = UDim2.fromOffset(0, 38), Size = UDim2.new(1, 0, 1, -38), BackgroundTransparency = 1,
+}, main)
+
+local tabBar = new("Frame", {
+    Size = UDim2.new(0, 106, 1, -8), Position = UDim2.fromOffset(6, 0), BackgroundColor3 = THEME.panel,
+}, body)
+corner(tabBar, 8)
+new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, tabBar)
+new("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, tabBar)
+
+local pages, tabBtns = {}, {}
+local function selectTab(name)
+    for n, p in pairs(pages) do p.Visible = (n == name) end
+    for n, b in pairs(tabBtns) do
+        b.BackgroundColor3 = (n == name) and THEME.accent or THEME.item
+    end
+end
+
+local function addTab(name)
+    local btn = new("TextButton", {
+        Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = THEME.item, Text = name,
+        Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = THEME.text, AutoButtonColor = false,
+    }, tabBar)
+    corner(btn, 6)
+    local page = new("ScrollingFrame", {
+        Position = UDim2.fromOffset(118, 0), Size = UDim2.new(1, -124, 1, -8),
+        BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
+    }, body)
+    new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+    new("UIPadding", { PaddingRight = UDim.new(0, 6) }, page)
+    pages[name], tabBtns[name] = page, btn
+    connect(btn.MouseButton1Click, function() selectTab(name) end)
+    return page
+end
+
+local function addToggle(page, text, key, onChange)
+    local row = new("TextButton", {
+        Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = THEME.item, Text = "", AutoButtonColor = false,
+    }, page)
+    corner(row, 6)
+    new("TextLabel", {
+        BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 0), Size = UDim2.new(1, -60, 1, 0),
+        Text = text, Font = Enum.Font.Gotham, TextSize = 13, TextColor3 = THEME.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    local sw = new("Frame", {
+        Size = UDim2.fromOffset(36, 18), Position = UDim2.new(1, -46, 0.5, -9), BackgroundColor3 = THEME.panel,
+    }, row)
+    corner(sw, 9)
+    local knob = new("Frame", {
+        Size = UDim2.fromOffset(14, 14), Position = UDim2.fromOffset(2, 2), BackgroundColor3 = THEME.dim,
+    }, sw)
+    corner(knob, 7)
+
+    local function refresh()
+        local on = S[key]
+        TweenService:Create(knob, TweenInfo.new(0.12), {
+            Position = on and UDim2.fromOffset(20, 2) or UDim2.fromOffset(2, 2),
+            BackgroundColor3 = on and Color3.new(1, 1, 1) or THEME.dim,
+        }):Play()
+        TweenService:Create(sw, TweenInfo.new(0.12), {
+            BackgroundColor3 = on and THEME.accent or THEME.panel,
+        }):Play()
+    end
+    refresh()
+    connect(row.MouseButton1Click, function()
+        S[key] = not S[key]
+        refresh()
+        if onChange then onChange(S[key]) end
+    end)
+end
+
+local function addSlider(page, text, key, min, max, step)
+    step = step or 1
+    local frame = new("Frame", {
+        Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = THEME.item, BorderSizePixel = 0,
+    }, page)
+    corner(frame, 6)
+
+    local label = new("TextLabel", {
+        BackgroundTransparency = 1, Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -20, 0, 18),
+        Text = string.format("%s: %s", text, tostring(S[key])),
+        Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = THEME.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, frame)
+
+    local bar = new("Frame", {
+        Size = UDim2.new(1, -20, 0, 8), Position = UDim2.fromOffset(10, 28),
+        BackgroundColor3 = THEME.panel, BorderSizePixel = 0,
+    }, frame)
+    corner(bar, 4)
+
+    local fill = new("Frame", {
+        Size = UDim2.fromScale(math.clamp((S[key] - min) / (max - min), 0, 1), 1),
+        BackgroundColor3 = THEME.accent, BorderSizePixel = 0,
+    }, bar)
+    corner(fill, 4)
+
+    local draggingSlider = false
+    local function setFromX(x)
+        local rel = math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+        local raw = min + rel * (max - min)
+        local snapped = math.clamp(math.floor((raw / step) + 0.5) * step, min, max)
+        S[key] = snapped
+        fill.Size = UDim2.fromScale((snapped - min) / (max - min), 1)
+        label.Text = string.format("%s: %s", text, tostring(snapped))
+    end
+
+    connect(bar.InputBegan, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then
+            draggingSlider = true
+            setFromX(i.Position.X)
+        end
+    end)
+    connect(UIS.InputChanged, function(i)
+        if draggingSlider and i.UserInputType == Enum.UserInputType.MouseMovement then
+            setFromX(i.Position.X)
+        end
+    end)
+    connect(UIS.InputEnded, function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 then draggingSlider = false end
+    end)
+end
+
+local function addAction(page, text, fn)
+    local b = new("TextButton", {
+        Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = THEME.item, Text = text,
+        Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = THEME.text,
+    }, page)
+    corner(b, 6)
+    connect(b.MouseButton1Click, fn)
+    return b
+end
+
+local pCombat = addTab("Combat")
+local pFarm   = addTab("Farm")
+local pESP    = addTab("ESP")
+local pPlayer = addTab("Player")
+local pMisc   = addTab("Misc")
+
+-- Combat
+addToggle(pCombat, "Kill Aura (Alvos Reais)", "killaura")
+addSlider(pCombat, "Aura Range", "auraRange", 6, 45, 1)
+addToggle(pCombat, "Aura Players", "auraPlayers")
+addToggle(pCombat, "Aimbot (Segure RMB)", "aimbot")
+addSlider(pCombat, "Aim FOV", "aimFov", 40, 350, 5)
+addSlider(pCombat, "Aim Smooth", "aimSmooth", 5, 85, 1)
+addToggle(pCombat, "Aim Alvos Reais", "aimNPCs")
+addToggle(pCombat, "Aim Players", "aimPlayers")
+addToggle(pCombat, "Hitbox Expander", "hitbox")
+addSlider(pCombat, "Hitbox Size", "hitboxSize", 4, 20, 1)
+
+-- Farm & Atalhos Road51
+addToggle(pFarm, "Auto Farm Alvos Reais", "autofarm")
+addSlider(pFarm, "Farm Distance", "farmDist", 2, 16, 1)
+addSlider(pFarm, "Farm Height", "farmHeight", -4, 10, 1)
+addToggle(pFarm, "Auto Collect (Prompts Seguros)", "autocollect")
+addSlider(pFarm, "Collect Range", "collectRange", 6, 50, 1)
+
+local r51Status = new("TextLabel", {
+    BackgroundColor3 = THEME.panel,
+    Size = UDim2.new(1, 0, 0, 36),
+    Text = "Atalhos Road51: SellOpen / ShopOpen / SalvageCast",
+    Font = Enum.Font.Code,
+    TextSize = 11,
+    TextColor3 = THEME.dim,
+    TextWrapped = true,
+}, pFarm)
+corner(r51Status, 6)
+
+addAction(pFarm, "Abrir Sell (SellOpen)", function()
+    local _, msg = fireR51Remote("SellOpen")
+    r51Status.Text = msg
+end)
+
+addAction(pFarm, "Abrir Shop (ShopOpen)", function()
+    local _, msg = fireR51Remote("ShopOpen")
+    r51Status.Text = msg
+end)
+
+addAction(pFarm, "Disparar SalvageCast", function()
+    local _, msg = fireR51Remote("SalvageCast")
+    r51Status.Text = msg
+end)
+
+-- ESP
+addToggle(pESP, "Enable ESP", "esp")
+addToggle(pESP, "ESP Alvos Reais", "espNPC")
+addToggle(pESP, "ESP R51Loot", "espLoot")
+addToggle(pESP, "Show Names", "espNames")
+addToggle(pESP, "Show Distance", "espDist")
+
+-- Player
+addToggle(pPlayer, "Custom Speed", "speed")
+addSlider(pPlayer, "WalkSpeed", "speedVal", 16, 80, 1)
+addToggle(pPlayer, "Custom Jump", "jump")
+addSlider(pPlayer, "JumpPower", "jumpVal", 50, 140, 5)
+addToggle(pPlayer, "NoClip", "noclip")
+addToggle(pPlayer, "Infinite Jump", "infjump")
+addToggle(pPlayer, "Fly", "fly")
+addSlider(pPlayer, "Fly Speed", "flySpeed", 15, 120, 5)
+
+-- Misc
+addToggle(pMisc, "Fullbright", "fullbright", function(v) if not v then restoreLight() end end)
+addToggle(pMisc, "Anti-AFK", "antiafk")
+
+local statsLbl = new("TextLabel", {
+    BackgroundColor3 = THEME.panel,
+    Size = UDim2.new(1, 0, 0, 44),
+    Text = "Status: clique em Atualizar Contagem para ler o jogo.",
+    Font = Enum.Font.Code,
+    TextSize = 11,
+    TextColor3 = THEME.dim,
+    TextWrapped = true,
+}, pMisc)
+corner(statsLbl, 6)
+
+addAction(pMisc, "Atualizar Contagem & Atributos R51", function()
+    refreshCache()
+    local cash = LP:GetAttribute("R51Cash") or 0
+    local scrap = LP:GetAttribute("R51Scrap") or 0
+    local pack = LP:GetAttribute("PackCount") or 0
+    local packMax = LP:GetAttribute("PackMax") or 0
+    statsLbl.Text = string.format("Alvos: %d | Loot: %d | Prompts: %d | Cash: %s | Scrap: %s | Pack: %s/%s",
+        #enemies, #lootModels, #prompts, tostring(cash), tostring(scrap), tostring(pack), tostring(packMax))
+end)
+
+selectTab("Combat")
+
+local minimized = false
+connect(minBtn.MouseButton1Click, function()
+    minimized = not minimized
+    body.Visible = not minimized
+    main.Size = minimized and UDim2.fromOffset(470, 34) or UDim2.fromOffset(470, 385)
+end)
+
+local function cleanup()
+    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+    for _, fn in ipairs(cleanups) do pcall(fn) end
+end
+connect(closeBtn.MouseButton1Click, cleanup)
+connect(UIS.InputBegan, function(i, gp)
+    if not gp and i.KeyCode == Enum.KeyCode.RightShift then
+        main.Visible = not main.Visible
+    end
+end)
+if getgenv then getgenv().Area51OfficialHub = cleanup end
