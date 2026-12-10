@@ -1,7 +1,9 @@
 --[[
-    Area 51 Hub - Versao Oficial Completa (PC)
-    Abas: Combat | Farm | ESP | Player | Misc
-    Tecla toggle: RightShift | "-" minimiza | "X" limpa e remove
+    Area 51 Hub - Versao Oficial Completa (PARTE 1/2)
+    Atalhos:
+      RightShift -> Abrir / Fechar Menu
+      V          -> Ligar / Desligar Fly (a pe ou sentado no caminhao)
+      X          -> Ligar / Desligar Aimbot
 ]]
 
 if getgenv and getgenv().Area51OfficialHub then
@@ -23,26 +25,28 @@ local Cam = workspace.CurrentCamera
 ---------------------------------------------------------------- estado
 local S = {
     -- Combat
-    killaura = false, auraRange = 26, auraPlayers = false,
-    aimbot = false, aimFov = 175, aimSmooth = 32, aimNPCs = true, aimPlayers = false,
-    hitbox = false, hitboxSize = 8,
-    -- Farm
-    autofarm = false, farmDist = 5, farmHeight = 1,
+    killaura = false, auraRange = 30, auraPlayers = false,
+    aimbot = false, aimFov = 180, aimSmooth = 35, aimNPCs = true, aimPlayers = false,
+    hitbox = false, hitboxSize = 10,
+    -- Farm & Ammo
+    autofarm = false, farmDist = 5, farmHeight = 4,
+    farmAmmo = false, ammoRange = 14, ammoHeight = 2,
     autocollect = false, collectRange = 28,
     -- ESP
     esp = false, espNPC = true, espLoot = true, espNames = true, espDist = true,
-    -- Player
+    -- Player & Caminhao
     speed = false, speedVal = 36,
     jump = false, jumpVal = 75,
     noclip = false,
+    vehNoclip = false,
     infjump = false,
-    fly = false, flySpeed = 55,
+    fly = false, flySpeed = 65,
     -- Misc
     fullbright = false,
     antiafk = true,
 }
 
-local conns, cleanups = {}, {}
+local conns, cleanups, uiRefreshers = {}, {}, {}
 local function connect(sig, fn)
     local c = sig:Connect(fn)
     table.insert(conns, c)
@@ -66,15 +70,14 @@ local function rootOf(model)
     if not model then return nil end
     return model:FindFirstChild("HumanoidRootPart")
         or model:FindFirstChild("Head")
-        or model:FindFirstChild("Torso")
         or model:FindFirstChild("UpperTorso")
+        or model:FindFirstChild("Torso")
         or model:FindFirstChild("Body")
         or model:FindFirstChild("Base")
         or model.PrimaryPart
         or model:FindFirstChildWhichIsA("BasePart", true)
 end
 
--- Filtra alvos reais de combate e exclui Townsfolk, Survivor, Corpse e rigs de camera
 local function isValidCombatTarget(model, hum)
     if not (model and hum and alive(hum)) then return false end
     if model == getChar() or isPlayerModel(model) then return false end
@@ -98,7 +101,6 @@ local function isValidCombatTarget(model, hum)
     return rootOf(model) ~= nil
 end
 
--- Evita prompts de veiculo, assento ou conversa acidental
 local function isSafeCollectPrompt(prompt)
     if not (prompt and prompt.Enabled) then return false end
     local act = string.lower(prompt.ActionText or "")
@@ -112,6 +114,24 @@ local function isSafeCollectPrompt(prompt)
         return false
     end
     return (act ~= "" or obj ~= "")
+end
+
+local function isAmmoItem(inst)
+    if not inst then return false end
+    local nameLow = string.lower(inst.Name)
+    if inst:GetAttribute("AmmoType") ~= nil or string.find(nameLow, "ammo", 1, true) then
+        return true
+    end
+    for _, d in ipairs(inst:GetDescendants()) do
+        if d:IsA("ProximityPrompt") then
+            local act = string.lower(d.ActionText or "")
+            local obj = string.lower(d.ObjectText or "")
+            if string.find(act .. " " .. obj, "ammo", 1, true) then
+                return true
+            end
+        end
+    end
+    return false
 end
 
 local enemies, prompts, lootModels = {}, {}, {}
@@ -148,7 +168,7 @@ end
 task.spawn(function()
     while true do
         refreshCache()
-        task.wait(1.5)
+        task.wait(1.2)
     end
 end)
 table.insert(cleanups, function() enemies, prompts, lootModels = {}, {}, {} end)
@@ -158,7 +178,10 @@ local function getTargets(includePlayers, includeEnemies)
     if includeEnemies then
         for _, entry in ipairs(enemies) do
             if entry.model.Parent and alive(entry.hum) then
-                table.insert(out, { model = entry.model, hum = entry.hum, root = rootOf(entry.model) })
+                local r = rootOf(entry.model)
+                if r then
+                    table.insert(out, { model = entry.model, hum = entry.hum, root = r })
+                end
             end
         end
     end
@@ -191,9 +214,10 @@ local function getNearestTarget(includePlayers, includeEnemies, maxDist)
     return best, bestDist
 end
 
-local function triggerWeapon()
+local function triggerWeapon(targetPart)
     local char, hum = getChar(), getHum()
     if not (char and hum) then return end
+
     local tool = char:FindFirstChildOfClass("Tool")
     if not tool then
         for _, item in ipairs(LP.Backpack:GetChildren()) do
@@ -204,9 +228,64 @@ local function triggerWeapon()
             end
         end
     end
+
     if tool then
         pcall(function() tool:Activate() end)
+        local handle = tool:FindFirstChild("Handle")
+        if handle and targetPart and firetouchinterest then
+            pcall(function()
+                firetouchinterest(handle, targetPart, 0)
+                firetouchinterest(handle, targetPart, 1)
+            end)
+        end
     end
+
+    if mouse1press and mouse1release then
+        pcall(function()
+            mouse1press()
+            task.defer(mouse1release)
+        end)
+    else
+        pcall(function()
+            VirtualUser:Button1Down(Vector2.new(Cam.ViewportSize.X / 2, Cam.ViewportSize.Y / 2), Cam.CFrame)
+            task.defer(function()
+                VirtualUser:Button1Up(Vector2.new(Cam.ViewportSize.X / 2, Cam.ViewportSize.Y / 2), Cam.CFrame)
+            end)
+        end)
+    end
+end
+
+local function getCurrentVehicleModel(hum)
+    if hum and hum.SeatPart and hum.SeatPart:IsA("BasePart") then
+        return hum.SeatPart:FindFirstAncestorOfClass("Model")
+    end
+    return nil
+end
+
+local function findVehicleModel()
+    local hum = getHum()
+    local seatedVeh = getCurrentVehicleModel(hum)
+    if seatedVeh and rootOf(seatedVeh) then
+        return seatedVeh
+    end
+
+    local ents = workspace:FindFirstChild("Entities")
+    local vehFolder = (ents and ents:FindFirstChild("R51Vehicles")) or workspace:FindFirstChild("R51Vehicles", true)
+    if vehFolder then
+        for _, v in ipairs(vehFolder:GetChildren()) do
+            if v:IsA("Model") and rootOf(v) then
+                return v
+            end
+        end
+    end
+
+    for _, d in ipairs(workspace:GetDescendants()) do
+        if d:IsA("VehicleSeat") and d.Parent then
+            local m = d:FindFirstAncestorOfClass("Model")
+            if m and rootOf(m) then return m end
+        end
+    end
+    return nil
 end
 
 local function findR51Remote(name)
@@ -232,8 +311,47 @@ local function fireR51Remote(name)
     return false, "Tipo incompativel"
 end
 
+local function getRenderedAmmoTargets()
+    local list = {}
+    local mapFolder = workspace:FindFirstChild("Map")
+    local lootFolder = mapFolder and mapFolder:FindFirstChild("R51Loot")
+    if not lootFolder then return list end
+
+    for _, item in ipairs(lootFolder:GetChildren()) do
+        if item.Parent and isAmmoItem(item) then
+            local r = rootOf(item)
+            if r then
+                table.insert(list, { model = item, root = r })
+            end
+        end
+    end
+    return list
+end
+
+local function collectNearAmmo(ammoModel, hrp)
+    if not (ammoModel and hrp) then return end
+    if fireproximityprompt then
+        for _, pr in ipairs(ammoModel:GetDescendants()) do
+            if pr:IsA("ProximityPrompt") and pr.Enabled then
+                pcall(fireproximityprompt, pr)
+            end
+        end
+    end
+    if firetouchinterest then
+        for _, p in ipairs(ammoModel:GetDescendants()) do
+            if p:IsA("BasePart") then
+                pcall(function()
+                    firetouchinterest(hrp, p, 0)
+                    firetouchinterest(hrp, p, 1)
+                end)
+            end
+        end
+    end
+end
+
 ---------------------------------------------------------------- combat & farm
-local lastAura, lastFarm, lastCollect = 0, 0, 0
+local lastAura, lastFarm, lastCollect, lastAmmoCollect = 0, 0, 0, 0
+local currentAmmoTarget = nil
 
 connect(RunService.Heartbeat, function()
     local hrp, hum = getHRP(), getHum()
@@ -243,8 +361,9 @@ connect(RunService.Heartbeat, function()
     if S.killaura and (now - lastAura > 0.14) then
         local target = getNearestTarget(S.auraPlayers, true, S.auraRange)
         if target and target.root then
-            Cam.CFrame = CFrame.lookAt(Cam.CFrame.Position, target.root.Position)
-            triggerWeapon()
+            local aimPart = (target.model and target.model:FindFirstChild("Head")) or target.root
+            Cam.CFrame = CFrame.lookAt(Cam.CFrame.Position, aimPart.Position)
+            triggerWeapon(aimPart)
             lastAura = now
         end
     end
@@ -252,15 +371,46 @@ connect(RunService.Heartbeat, function()
     if S.autofarm then
         local target = getNearestTarget(false, true, math.huge)
         if target and target.root then
-            local goalPos = target.root.Position - (target.root.CFrame.LookVector * S.farmDist) + Vector3.new(0, S.farmHeight, 0)
-            hrp.CFrame = CFrame.lookAt(goalPos, target.root.Position)
+            local aimPart = (target.model and target.model:FindFirstChild("Head")) or target.root
+            local goalPos = target.root.Position + Vector3.new(0, S.farmHeight, S.farmDist)
+            hrp.CFrame = CFrame.lookAt(goalPos, aimPart.Position)
             hrp.AssemblyLinearVelocity = Vector3.zero
-            Cam.CFrame = CFrame.lookAt(Cam.CFrame.Position, target.root.Position)
+            Cam.CFrame = CFrame.lookAt(Cam.CFrame.Position, aimPart.Position)
             if now - lastFarm > 0.14 then
-                triggerWeapon()
+                triggerWeapon(aimPart)
                 lastFarm = now
             end
         end
+    end
+
+    -- Farm Ammo renderizado: foca no alvo atual ate chegar/sumir e coleta no range sem RP
+    if S.farmAmmo then
+        if not (currentAmmoTarget and currentAmmoTarget.model and currentAmmoTarget.model.Parent
+            and currentAmmoTarget.root and currentAmmoTarget.root.Parent) then
+            currentAmmoTarget = nil
+            local bestD = math.huge
+            for _, c in ipairs(getRenderedAmmoTargets()) do
+                local d = (c.root.Position - hrp.Position).Magnitude
+                if d < bestD then
+                    bestD = d
+                    currentAmmoTarget = c
+                end
+            end
+        end
+
+        if currentAmmoTarget then
+            local targetPos = currentAmmoTarget.root.Position
+            local dist = (targetPos - hrp.Position).Magnitude
+            if dist > S.ammoRange then
+                hrp.CFrame = CFrame.new(targetPos + Vector3.new(0, S.ammoHeight, 0))
+                hrp.AssemblyLinearVelocity = Vector3.zero
+            elseif now - lastAmmoCollect > 0.2 then
+                collectNearAmmo(currentAmmoTarget.model, hrp)
+                lastAmmoCollect = now
+            end
+        end
+    else
+        currentAmmoTarget = nil
     end
 
     if S.autocollect and fireproximityprompt and (now - lastCollect > 0.25) then
@@ -278,28 +428,48 @@ connect(RunService.Heartbeat, function()
 end)
 
 -- Hitbox expander
-local origSizes = setmetatable({}, { __mode = "k" })
+local origPartData = setmetatable({}, { __mode = "k" })
+
+local function restoreAllHitboxes()
+    for part, data in pairs(origPartData) do
+        if part and part.Parent then
+            pcall(function()
+                part.Size = data.Size
+                part.Transparency = data.Transparency
+                part.CanCollide = data.CanCollide
+            end)
+        end
+        origPartData[part] = nil
+    end
+end
+table.insert(cleanups, restoreAllHitboxes)
+
 connect(RunService.Heartbeat, function()
-    for _, pl in ipairs(Players:GetPlayers()) do
-        if pl ~= LP and pl.Character then
-            local r = pl.Character:FindFirstChild("HumanoidRootPart")
-            if r then
-                if S.hitbox then
-                    origSizes[r] = origSizes[r] or r.Size
-                    r.Size = Vector3.new(S.hitboxSize, S.hitboxSize, S.hitboxSize)
-                    r.Transparency = 0.75
-                    r.CanCollide = false
-                elseif origSizes[r] then
-                    r.Size = origSizes[r]
-                    r.Transparency = 1
-                    origSizes[r] = nil
-                end
+    if not S.hitbox then
+        if next(origPartData) ~= nil then
+            restoreAllHitboxes()
+        end
+        return
+    end
+
+    local sz = Vector3.new(S.hitboxSize, S.hitboxSize, S.hitboxSize)
+    for _, t in ipairs(getTargets(true, true)) do
+        local part = (t.model and (t.model:FindFirstChild("Head") or t.model:FindFirstChild("HumanoidRootPart"))) or t.root
+        if part and part:IsA("BasePart") then
+            if not origPartData[part] then
+                origPartData[part] = {
+                    Size = part.Size,
+                    Transparency = part.Transparency,
+                    CanCollide = part.CanCollide,
+                }
             end
+            part.Size = sz
+            part.Transparency = 0.72
+            part.CanCollide = false
         end
     end
 end)
-
--- Aimbot (segure Botao Direito do Mouse)
+-- Aimbot (Tecla X + Botao Direito do Mouse)
 local fovCircle
 if Drawing then
     pcall(function()
@@ -314,15 +484,24 @@ if Drawing then
 end
 
 connect(RunService.RenderStepped, function()
+    if not S.aimbot then
+        if fovCircle and fovCircle.Visible then
+            fovCircle.Visible = false
+        end
+        return
+    end
+
     Cam = workspace.CurrentCamera
     local vs = Cam.ViewportSize
     local center = Vector2.new(vs.X / 2, vs.Y / 2)
+
     if fovCircle then
-        fovCircle.Visible = S.aimbot
+        fovCircle.Visible = true
         fovCircle.Position = center
         fovCircle.Radius = S.aimFov
     end
-    if not (S.aimbot and UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)) then return end
+
+    if not UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then return end
 
     local bestPos, bestDist = nil, S.aimFov
     for _, t in ipairs(getTargets(S.aimPlayers, S.aimNPCs)) do
@@ -337,6 +516,7 @@ connect(RunService.RenderStepped, function()
             end
         end
     end
+
     if bestPos then
         local goal = CFrame.new(Cam.CFrame.Position, bestPos)
         Cam.CFrame = Cam.CFrame:Lerp(goal, math.clamp(S.aimSmooth / 100, 0.03, 0.85))
@@ -436,18 +616,29 @@ connect(RunService.RenderStepped, function()
     end
 end)
 
----------------------------------------------------------------- Player
+---------------------------------------------------------------- Player, Caminhao & Fly (Atalho V)
 connect(RunService.Stepped, function()
     local hum, char = getHum(), getChar()
     if not (hum and char) then return end
+
     if S.speed then hum.WalkSpeed = S.speedVal end
     if S.jump then
         hum.UseJumpPower = true
         hum.JumpPower = S.jumpVal
     end
+
     if S.noclip then
         for _, p in ipairs(char:GetDescendants()) do
             if p:IsA("BasePart") then p.CanCollide = false end
+        end
+    end
+
+    if S.vehNoclip then
+        local veh = getCurrentVehicleModel(hum)
+        if veh then
+            for _, p in ipairs(veh:GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
         end
     end
 end)
@@ -459,14 +650,29 @@ connect(UIS.JumpRequest, function()
     end
 end)
 
-local flyBV, flyBG
+local flyBV, flyBG, flyTargetPart
+
 local function stopFly()
     if flyBV then flyBV:Destroy() flyBV = nil end
     if flyBG then flyBG:Destroy() flyBG = nil end
+    flyTargetPart = nil
     local h = getHum()
-    if h then h.PlatformStand = false end
+    if h and not h.SeatPart then
+        h.PlatformStand = false
+    end
 end
 table.insert(cleanups, stopFly)
+
+local function getActiveFlyPart(hrp, hum)
+    if hum and hum.SeatPart and hum.SeatPart:IsA("BasePart") then
+        local vehModel = hum.SeatPart:FindFirstAncestorOfClass("Model")
+        if vehModel and vehModel.PrimaryPart then
+            return vehModel.PrimaryPart, true
+        end
+        return hum.SeatPart, true
+    end
+    return hrp, false
+end
 
 connect(RunService.RenderStepped, function()
     local hrp, hum = getHRP(), getHum()
@@ -474,16 +680,32 @@ connect(RunService.RenderStepped, function()
         if flyBV then stopFly() end
         return
     end
+
+    local targetPart, inVehicle = getActiveFlyPart(hrp, hum)
+    if not targetPart then return end
+
+    if flyTargetPart ~= targetPart then
+        if flyBV then flyBV:Destroy() flyBV = nil end
+        if flyBG then flyBG:Destroy() flyBG = nil end
+        flyTargetPart = targetPart
+    end
+
     if not flyBV then
         flyBV = Instance.new("BodyVelocity")
-        flyBV.MaxForce = Vector3.one * 1e6
-        flyBV.Parent = hrp
+        flyBV.MaxForce = Vector3.one * 1e7
+        flyBV.Parent = targetPart
+
         flyBG = Instance.new("BodyGyro")
-        flyBG.MaxTorque = Vector3.one * 1e6
-        flyBG.P = 1e4
-        flyBG.Parent = hrp
+        flyBG.MaxTorque = Vector3.one * 1e7
+        flyBG.P = 2e4
+        flyBG.D = 1e3
+        flyBG.Parent = targetPart
     end
-    hum.PlatformStand = true
+
+    if not inVehicle then
+        hum.PlatformStand = true
+    end
+
     local dir = Vector3.zero
     local cf = Cam.CFrame
     if UIS:IsKeyDown(Enum.KeyCode.W) then dir += cf.LookVector end
@@ -492,8 +714,9 @@ connect(RunService.RenderStepped, function()
     if UIS:IsKeyDown(Enum.KeyCode.A) then dir -= cf.RightVector end
     if UIS:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.yAxis end
     if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then dir -= Vector3.yAxis end
-    flyBV.Velocity = dir.Magnitude > 0 and dir.Unit * S.flySpeed or Vector3.zero
-    flyBG.CFrame = cf
+
+    flyBV.Velocity = dir.Magnitude > 0 and (dir.Unit * S.flySpeed) or Vector3.zero
+    flyBG.CFrame = CFrame.new(targetPart.Position, targetPart.Position + Vector3.new(cf.LookVector.X, 0, cf.LookVector.Z))
 end)
 
 ---------------------------------------------------------------- Misc
@@ -544,7 +767,7 @@ local gui = new("ScreenGui", {
 table.insert(cleanups, function() gui:Destroy() end)
 
 local main = new("Frame", {
-    Size = UDim2.fromOffset(470, 385), Position = UDim2.new(0.5, -235, 0.5, -192),
+    Size = UDim2.fromOffset(480, 405), Position = UDim2.new(0.5, -240, 0.5, -202),
     BackgroundColor3 = THEME.bg, BorderSizePixel = 0, Active = true,
 }, gui)
 corner(main, 10)
@@ -553,7 +776,7 @@ local top = new("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = THE
 corner(top, 10)
 new("TextLabel", {
     BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -80, 1, 0),
-    Text = "AREA 51 HUB • VERSAO COMPLETA", Font = Enum.Font.GothamBold, TextSize = 13,
+    Text = "AREA 51 HUB • [V] FLY | [X] AIMBOT", Font = Enum.Font.GothamBold, TextSize = 12,
     TextColor3 = THEME.text, TextXAlignment = Enum.TextXAlignment.Left,
 }, top)
 
@@ -573,6 +796,11 @@ do
     local dragging, startPos, startMouse
     connect(top.InputBegan, function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging, startPos, startMouse = true, main.Position, i.Position
+        end
+    end)
+    connect(UIS.InputChanged, function(i)
+        if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then
             local d = i.Position - startMouse
             main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
                                       startPos.Y.Scale, startPos.Y.Offset + d.Y)
@@ -620,6 +848,12 @@ local function addTab(name)
     return page
 end
 
+local function setState(key, val, onChange)
+    S[key] = val
+    if uiRefreshers[key] then uiRefreshers[key]() end
+    if onChange then onChange(val) end
+end
+
 local function addToggle(page, text, key, onChange)
     local row = new("TextButton", {
         Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = THEME.item, Text = "", AutoButtonColor = false,
@@ -649,11 +883,11 @@ local function addToggle(page, text, key, onChange)
             BackgroundColor3 = on and THEME.accent or THEME.panel,
         }):Play()
     end
+    uiRefreshers[key] = refresh
     refresh()
+
     connect(row.MouseButton1Click, function()
-        S[key] = not S[key]
-        refresh()
-        if onChange then onChange(S[key]) end
+        setState(key, not S[key], onChange)
     end)
 end
 
@@ -727,27 +961,36 @@ local pMisc   = addTab("Misc")
 
 -- Combat
 addToggle(pCombat, "Kill Aura (Alvos Reais)", "killaura")
-addSlider(pCombat, "Aura Range", "auraRange", 6, 45, 1)
+addSlider(pCombat, "Aura Range", "auraRange", 6, 60, 1)
 addToggle(pCombat, "Aura Players", "auraPlayers")
-addToggle(pCombat, "Aimbot (Segure RMB)", "aimbot")
+addToggle(pCombat, "Aimbot [Tecla X + RMB]", "aimbot", function(v)
+    if not v and fovCircle then fovCircle.Visible = false end
+end)
 addSlider(pCombat, "Aim FOV", "aimFov", 40, 350, 5)
 addSlider(pCombat, "Aim Smooth", "aimSmooth", 5, 85, 1)
 addToggle(pCombat, "Aim Alvos Reais", "aimNPCs")
 addToggle(pCombat, "Aim Players", "aimPlayers")
-addToggle(pCombat, "Hitbox Expander", "hitbox")
-addSlider(pCombat, "Hitbox Size", "hitboxSize", 4, 20, 1)
+addToggle(pCombat, "Hitbox Expander (Inimigos)", "hitbox", function(v)
+    if not v then restoreAllHitboxes() end
+end)
+addSlider(pCombat, "Hitbox Size", "hitboxSize", 4, 24, 1)
 
--- Farm & Atalhos Road51
-addToggle(pFarm, "Auto Farm Alvos Reais", "autofarm")
+-- Farm, Farm Ammo & Caminhao
+addToggle(pFarm, "Auto Farm NPCs/Inimigos", "autofarm")
 addSlider(pFarm, "Farm Distance", "farmDist", 2, 16, 1)
-addSlider(pFarm, "Farm Height", "farmHeight", -4, 10, 1)
+addSlider(pFarm, "Farm Height", "farmHeight", -4, 12, 1)
+addToggle(pFarm, "Farm Ammo (Renderizados)", "farmAmmo", function(v)
+    if not v then currentAmmoTarget = nil end
+end)
+addSlider(pFarm, "Ammo Collect Range", "ammoRange", 4, 30, 1)
+addSlider(pFarm, "Ammo Height", "ammoHeight", 0, 8, 1)
 addToggle(pFarm, "Auto Collect (Prompts Seguros)", "autocollect")
 addSlider(pFarm, "Collect Range", "collectRange", 6, 50, 1)
 
 local r51Status = new("TextLabel", {
     BackgroundColor3 = THEME.panel,
-    Size = UDim2.new(1, 0, 0, 36),
-    Text = "Atalhos Road51: SellOpen / ShopOpen / SalvageCast",
+    Size = UDim2.new(1, 0, 0, 42),
+    Text = "Chunks dependem do caminhao: sente nele + [V] Fly ou use TP Caminhao.",
     Font = Enum.Font.Code,
     TextSize = 11,
     TextColor3 = THEME.dim,
@@ -755,80 +998,43 @@ local r51Status = new("TextLabel", {
 }, pFarm)
 corner(r51Status, 6)
 
-addAction(pFarm, "Abrir Sell (SellOpen)", function()
-    local _, msg = fireR51Remote("SellOpen")
-    r51Status.Text = msg
-end)
-
-addAction(pFarm, "Abrir Shop (ShopOpen)", function()
-    local _, msg = fireR51Remote("ShopOpen")
-    r51Status.Text = msg
-end)
-
-addAction(pFarm, "Disparar SalvageCast", function()
-    local _, msg = fireR51Remote("SalvageCast")
-    r51Status.Text = msg
-end)
-
--- ESP
-addToggle(pESP, "Enable ESP", "esp")
-addToggle(pESP, "ESP Alvos Reais", "espNPC")
-addToggle(pESP, "ESP R51Loot", "espLoot")
-addToggle(pESP, "Show Names", "espNames")
-addToggle(pESP, "Show Distance", "espDist")
-
--- Player
-addToggle(pPlayer, "Custom Speed", "speed")
-addSlider(pPlayer, "WalkSpeed", "speedVal", 16, 80, 1)
-addToggle(pPlayer, "Custom Jump", "jump")
-addSlider(pPlayer, "JumpPower", "jumpVal", 50, 140, 5)
-addToggle(pPlayer, "NoClip", "noclip")
-addToggle(pPlayer, "Infinite Jump", "infjump")
-addToggle(pPlayer, "Fly", "fly")
-addSlider(pPlayer, "Fly Speed", "flySpeed", 15, 120, 5)
-
--- Misc
-addToggle(pMisc, "Fullbright", "fullbright", function(v) if not v then restoreLight() end end)
-addToggle(pMisc, "Anti-AFK", "antiafk")
-
-local statsLbl = new("TextLabel", {
-    BackgroundColor3 = THEME.panel,
-    Size = UDim2.new(1, 0, 0, 44),
-    Text = "Status: clique em Atualizar Contagem para ler o jogo.",
-    Font = Enum.Font.Code,
-    TextSize = 11,
-    TextColor3 = THEME.dim,
-    TextWrapped = true,
-}, pMisc)
-corner(statsLbl, 6)
-
-addAction(pMisc, "Atualizar Contagem & Atributos R51", function()
-    refreshCache()
-    local cash = LP:GetAttribute("R51Cash") or 0
-    local scrap = LP:GetAttribute("R51Scrap") or 0
-    local pack = LP:GetAttribute("PackCount") or 0
-    local packMax = LP:GetAttribute("PackMax") or 0
-    statsLbl.Text = string.format("Alvos: %d | Loot: %d | Prompts: %d | Cash: %s | Scrap: %s | Pack: %s/%s",
-        #enemies, #lootModels, #prompts, tostring(cash), tostring(scrap), tostring(pack), tostring(packMax))
-end)
-
-selectTab("Combat")
-
-local minimized = false
-connect(minBtn.MouseButton1Click, function()
-    minimized = not minimized
-    body.Visible = not minimized
-    main.Size = minimized and UDim2.fromOffset(470, 34) or UDim2.fromOffset(470, 385)
-end)
-
-local function cleanup()
-    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
-    for _, fn in ipairs(cleanups) do pcall(fn) end
-end
-connect(closeBtn.MouseButton1Click, cleanup)
-connect(UIS.InputBegan, function(i, gp)
-    if not gp and i.KeyCode == Enum.KeyCode.RightShift then
-        main.Visible = not main.Visible
+addAction(pFarm, "Teleportar para o Caminhao", function()
+    local hrp = getHRP()
+    local veh = findVehicleModel()
+    local vRoot = veh and rootOf(veh)
+    if hrp and vRoot then
+        hrp.CFrame = vRoot.CFrame * CFrame.new(0, 6, 0)
+        r51Status.Text = "Teleportado para o caminhao (" .. veh.Name .. ")."
+    else
+        r51Status.Text = "Caminhao nao encontrado no momento."
     end
 end)
-if getgenv then getgenv().Area51OfficialHub = cleanup end
+
+addAction(pFarm, "Trazer Caminhao ate Mim", function()
+    local hrp = getHRP()
+    local veh = findVehicleModel()
+    local vRoot = veh and rootOf(veh)
+    if not (hrp and veh and vRoot) then
+        r51Status.Text = "Caminhao ou personagem nao encontrado."
+        return
+    end
+
+    local targetCF = hrp.CFrame * CFrame.new(0, 2, -12)
+    local ok = pcall(function()
+        if veh.PrimaryPart then
+            veh:PivotTo(targetCF)
+        else
+            for _, part in ipairs(veh:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.CFrame = targetCF * (vRoot.CFrame:ToObjectSpace(part.CFrame))
+                    part.AssemblyLinearVelocity = Vector3.zero
+                    part.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+        end
+    end)
+
+    r51Status.Text = ok
+        and ("Tentativa de trazer " .. veh.Name .. " (se o servidor puxar de volta, sente e use [V] Fly).")
+        or "Falha ao mover o caminhao."
+end)
